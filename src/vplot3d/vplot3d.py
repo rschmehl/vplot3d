@@ -1018,7 +1018,7 @@ def is_tool(name):
     from shutil import which
     return which(name) is not None
 
-def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baselineskip=BASELINESKIP, fontfamily=FONTFAMILY, svg=False, scour=True, png=None, png_dpi=300, transparent=False):
+def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baselineskip=BASELINESKIP, fontfamily=FONTFAMILY, svg=True, scour=True, png=None, png_dpi=300, transparent=False):
     '''Post-process a matplotlib SVG into a LaTeX-typeset figure.
 
     Pipeline:
@@ -1026,14 +1026,13 @@ def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baseli
       2. Inkscape splits that into a graphics-only ``<file>.pdf`` and a
          ``<file>.pdf_tex`` wrapper that places each label via LaTeX.
       3. xelatex compiles the wrapper and produces a typeset ``<file>.pdf``.
-      4. (Optional, ``svg=True``) Inkscape converts that PDF back to SVG and
+      4. (Default, ``svg=True``) Inkscape converts that PDF back to SVG and
          scour optimizes it, producing a typeset ``<file>.svg``.
       5. (Optional, ``png=True``) Inkscape rasterizes to PNG.
 
-    Default behavior produces just the typeset PDF, which is fast and usually
-    what you want. Pass ``svg=True`` if you specifically need the round-tripped
-    SVG (e.g. to embed in HTML or further edit in Inkscape); you can also
-    always open the PDF in Inkscape later and save as SVG manually.
+    By default both the typeset PDF and the typeset SVG are kept. Pass
+    ``svg=False`` to skip the slower PDF -> SVG round trip when only the PDF
+    is needed (e.g. for a LaTeX document).
 
     `file` may include a directory prefix (e.g. ``'../figures/myfig'``); the
     Inkscape/xelatex/scour pipeline is executed inside that directory so the
@@ -1041,7 +1040,7 @@ def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baseli
     `macro_file_path` is resolved to an absolute path before any chdir.
 
     `svg`:  if ``True``, also produce a typeset ``<file>.svg`` (slow on first
-            Inkscape run while it builds its font cache). Default ``False``.
+            Inkscape run while it builds its font cache). Default ``True``.
     `scour`: when ``svg=True``, control whether scour optimization is applied.
     `png`:  if ``True`` rasterize the typeset PDF to PNG (and display it in
             Jupyter/Spyder). Default ``False``.
