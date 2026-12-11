@@ -1,11 +1,30 @@
 \let\oldhat\hat
+% Copernicus Wind Energy Science style: vectors are bold italic.
+% \mathbf is bold upright; switch to \boldsymbol if a figure must match the
+% journal's typeset body text exactly. Kept as \mathbf here because the figure
+% labels render more legibly at small font sizes.
 \renewcommand{\vec}[1]{\mathbf{#1}}
 \renewcommand{\hat}[1]{\oldhat{\mathbf{#1}}}
 \newcommand{\mr}[1]{{\mathrm{#1}}}
 \newcommand{\DS}{\displaystyle}
 
+% Upright differential and Euler's number (WES / Copernicus convention)
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\ee}{\mathrm{e}}
+% Tensor (bold sans-serif upright) - Copernicus convention
+\newcommand{\tens}[1]{\mathsf{\mathbf{#1}}}
+
+\newcommand{\an}{{a_\mr{n}}}
+
 \newcommand{\betamax}{\beta_\mr{max}}
 \newcommand{\betas}{\beta_\mr{s}}
+
+% Course-rate decomposition (great-circle transport + relative turning)
+\newcommand{\chidot}{{\dot{\chi}}}
+\newcommand{\chidotgc}{{\dot{\chi}_\mr{gc}}}
+\newcommand{\chidotturn}{{\dot{\chi}_\mr{turn}}}
+% Course-frame angular velocity
+\newcommand{\vOmC}{{\boldsymbol{\Omega}_\mr{C}}}
 
 \newcommand{\cc}{{c_\mr{c}}}
 \newcommand{\CD}{{C_\mr{D}}}
@@ -87,6 +106,7 @@
 \newcommand{\ver}{\vec{e}_{\mr{r}}}
 \newcommand{\vet}{\vec{e}_{\mr{t}}}
 \newcommand{\vetau}{\vec{e}_{\mr{\tau}}}
+\newcommand{\vechi}{\vec{e}_{\mr{\chi}}}
 \newcommand{\vetheta}{\vec{e}_{\mr{\theta}}}
 \newcommand{\vebeta}{\vec{e}_{\mr{\beta}}}
 \newcommand{\vex}{\vec{e}_{x}}
@@ -172,6 +192,7 @@
 \newcommand{\xSE}{{x_\mr{se}}}
 \newcommand{\xsstar}{x^{\!*}_\mr{s}}
 \newcommand{\xw}{{x_\mr{w}}}
+\newcommand{\vxw}{{\vec{x}_\mr{w}}}
 
 \newcommand{\yc}{{y_\mr{c}}}
 \newcommand{\yEX}{{y_\mr{ex}}}
@@ -182,6 +203,7 @@
 \newcommand{\ys}{{y_\mr{s}}}
 \newcommand{\ySE}{{y_\mr{se}}}
 \newcommand{\yw}{{y_\mr{w}}}
+\newcommand{\vyw}{{\vec{y}_\mr{w}}}
 
 \newcommand{\zc}{{z_\mr{c}}}
 \newcommand{\zetac}{{\zeta_\mr{c}}}
@@ -194,3 +216,9 @@
 \newcommand{\zs}{{z_\mr{s}}}
 \newcommand{\zSE}{{z_\mr{se}}}
 \newcommand{\zw}{{z_\mr{w}}}
+\newcommand{\vzw}{{\vec{z}_\mr{w}}}
+
+% Body-frame basis vectors (Copernicus WES style)
+\newcommand{\vxb}{{\vec{x}_\mr{b}}}
+\newcommand{\vyb}{{\vec{y}_\mr{b}}}
+\newcommand{\vzb}{{\vec{z}_\mr{b}}}

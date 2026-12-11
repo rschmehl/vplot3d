@@ -1,7 +1,7 @@
 defaults:
     linewidth: 3               # Line width of line objects
     fontsize_raw: 20           # Font size before Latex post-processing
-    fontfamily: 'Open Sans'    # Font family to be used for Latex post-processing
+    fontfamily: 'Latin Modern Roman'  # Ships with MiKTeX; no system-font install needed
     fontsize: 26               # Font size (pt) for Latex post-processing
     baselineskip: 28           # Baseline skip (px) for Latex post-processing
     rasterize_dpi: 600         # Rasterization dpi (mesh objects)

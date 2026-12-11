@@ -139,6 +139,47 @@ Because Spyder's SVG renderer does not support markers, these are not drawn in t
 > Using the output option `save_svg` will not show the markers in the Spyder plot window.
 > Do not forget to `close()` your program, because this will trigger another graphical output.
 
+## Placing labels
+
+Label offsets (`xytext` in `annotate3D`) are hard to tune by editing numbers: one unit is about 2 mm on the printed figure, and matplotlib draws each label at its raw size while `save_svg_tex` typesets it larger. Two tools help.
+
+**Label check.** `vplot3d.figure_audit.audit_labels` estimates the box each label will occupy after typesetting, and reports each label that overlaps a line, an arrow or another label, with a suggested `xytext` shift. Call it before saving:
+
+```python
+from vplot3d.figure_audit import audit_labels
+n_bad = audit_labels(ax, fig, "my_figure", typeset_pt=FONTSIZE_TEX, macro_file=MACROS)
+```
+
+The boxes err on the wide side. A label you can see is clear in the PDF can be exempted with `accept=(r"$\phi$",)`; it is still reported, as `ACCEPTED`.
+
+**Placing labels by dragging.** From the folder of your figure script:
+
+```
+python -m vplot3d.nudge_labels my_figure
+```
+
+A window opens with a box around every label, drawn at its typeset size. The box turns red while it overlaps something.
+
+| Key / mouse | Action |
+|---|---|
+| drag | Move the label under the cursor |
+| `s` | Save the figure as placed (PDF, SVG, PNG in `figures/` next to the script) and write the new offsets into the figure script |
+| `d` | Print the changed offsets |
+| `r` | Reset the label under the cursor |
+| `l` | List all labels |
+| `h` | Hide or show the boxes |
+
+For each moved label, `s` replaces the label's old `(x, y)` literal in the script with the new one. If the offset is computed in code, or ambiguous, the tool prints the value for you to set by hand. Start with `--no-write` to save without touching the script.
+
+The tool imports the figure script as a module, so the script must:
+
+- build the figure at import time, leaving `fig` and `ax` as module-level variables;
+- give each label a literal offset, `ax.annotate3D(text, xyz=..., xytext=(dx, dy))`;
+- define `MACROS` (path to the LaTeX macro file) and `FONTSIZE_TEX`, and optionally `BASELINESKIP_TEX` and `TARGET_CM`;
+- save only under `if __name__ == "__main__":`.
+
+`examples/nudge_labels_example.py` is a complete example. Saving uses `vplot3d.panel_tools`, which also needs Ghostscript (`gs`, `gswin64c` or MiKTeX's `mgs`) to crop the PDF, and optionally `dvisvgm` for the SVG and `pdftoppm` for the PNG. The dragging window needs an interactive matplotlib backend (Qt or Tk).
+
 ## SVG markers
 
 The SVG markers used for points, vectors, and arc measures are read from an external file.

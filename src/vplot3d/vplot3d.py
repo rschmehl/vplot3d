@@ -66,10 +66,11 @@ dict_config    = yaml.safe_load(open(conf_path, 'r'))
 # Read configuration file from user-defined path
 env = os.getenv('CONF_PATH')
 if env is not None:
-    del os.environ['CONF_PATH']               # Remove for next call
     conf_path = Path(env) / 'vplot3d.yaml'
     if not Path.is_file(conf_path):
-        sys.exit('user-defined configuration file ' + str(conf_path) + ' does not exist')
+        raise FileNotFoundError(
+            'user-defined configuration file ' + str(conf_path) + ' does not exist'
+        )
 else:
     conf_path = Path.cwd() / 'vplot3d.yaml'
 
@@ -118,6 +119,18 @@ polygons    = []
 points      = []
 markers     = []
 meshes      = []
+
+# Extension hook: callables invoked by wipe_canvas() so external modules
+# (e.g. data/kiteV3.py) can clean up their own object registries.
+_cleanup_hooks = []
+
+def register_cleanup(fn):
+    '''Register a no-argument callable to be invoked by wipe_canvas().
+
+    Use this from extension modules that maintain their own object lists
+    so wipe_canvas can fully reset the scene.
+    '''
+    _cleanup_hooks.append(fn)
 
 # Open file with marker definitions
 print('> Reading marker definitions from file ', str(lib_path / 'config' / 'markers.svg'))
@@ -526,7 +539,7 @@ class Vector(Line):
         # unit vector along original vector
         e = v/np.sqrt(v.dot(v))
         # offset for the used marker
-        delta = Marker.deltas[self.shape]*self.linewidth
+        delta = Marker.delta(self.shape)*self.linewidth
         # correction with the minimum of figure width and height
         delta = delta/(min(mpl.rcParams['figure.figsize'])/_FSCALE)/PLOT_ZOOM
         # length of unit vector projected into display
@@ -579,10 +592,9 @@ class Arc(Object3D):
         if nabs > EPS:
             e3 = n/nabs
         else:
-            if (vn == None).any():
-                print('Error: normal vector required for arc')
-            else:
-                e3 = vn/np.sqrt(np.dot(vn,vn))
+            if vn is None:
+                raise ValueError('Arc: normal vector `vn` is required when v1 and v2 are colinear')
+            e3 = vn/np.sqrt(np.dot(vn,vn))
         # e1, e2 and e3 form a vectorbase
         e2 = np.cross(e3,e1)
         # find end index
@@ -666,7 +678,7 @@ class ArcMeasure(Arc):
         in display coordinate space, while we need to shorteh the arc in 3D model coordinate space.
         '''
         # offset for the used marker
-        delta = Marker.deltas[self.shape]*self.linewidth
+        delta = Marker.delta(self.shape)*self.linewidth
         # correction with the minimum of figure width and height
         delta = delta/(min(mpl.rcParams['figure.figsize'])/_FSCALE)/PLOT_ZOOM
         # start at tip of arrowhead and walk back on arc
@@ -768,7 +780,11 @@ class Polygon(Object3D):
         '''
         # Check if at least two base vectors are specified
         if [e1 is None, e2 is None, e3 is None].count(True) > 1:
-            sys.exit('in Polygon.rotated: need 2 or 3 base vectors')
+            raise ValueError('Polygon.rotated: need 2 or 3 base vectors')
+
+        # Exactly one source of nodal coordinates must be given
+        if (v is None) == (file is None):
+            raise ValueError('Polygon.rotated: pass exactly one of `v` or `file`')
 
         # Complete the vector base
         if e1 is None:
@@ -845,6 +861,20 @@ class Marker:
         'Arrow1Lend' : 0.0408
     }
 
+    @classmethod
+    def delta(cls, shape):
+        '''Look up the line-shortening offset for `shape`. Raises a clear error
+        if the marker is not registered as an arrowhead.
+        '''
+        try:
+            return cls.deltas[shape]
+        except KeyError:
+            raise ValueError(
+                f"Marker shape '{shape}' is not an arrowhead. Register a delta in "
+                f"Marker.deltas to use it for Vector or ArcMeasure. "
+                f"Known arrowheads: {sorted(cls.deltas.keys())}"
+            ) from None
+
     def __init__(self, shape=None, style=None, edgecolor=None, facecolor=None, bgcolor=None, css_style='overflow:visible', refX=0, refY=0, orient='auto'):
         '''Constructor.
 
@@ -905,7 +935,7 @@ class Marker:
         marker_end   = '</marker>'
         self.svg = marker_start + '\n' + svg + marker_end
 
-def save_svg(file='unnamed'):
+def save_svg(file='unnamed', transparent=False):
     '''Generate, customize and save the figure's SVG code.
 
     Inspired by https://matplotlib.org/stable/gallery/misc/svg_filter_line.html and other sources.
@@ -913,6 +943,8 @@ def save_svg(file='unnamed'):
     Before saving the drawing, lines for vectors and polylines for arc measures are shortened.
     See also https://stackoverflow.com/a/50797203
 
+    `transparent`: if ``True``, the figure and axes patches are drawn with no
+                   fill so the saved SVG has a transparent background.
     '''
     # Get current Axes instance and prepare axes for plotting
     ax = plt.gca()
@@ -923,7 +955,7 @@ def save_svg(file='unnamed'):
 
     # Save the figure as a byte string in SVG format
     f = io.BytesIO()
-    plt.savefig(f, format="svg", dpi=rasterize_dpi)
+    plt.savefig(f, format="svg", dpi=rasterize_dpi, transparent=transparent)
 
     # Read in the saved SVG and define the SVG namespace
     ns = 'http://www.w3.org/2000/svg'
@@ -986,32 +1018,92 @@ def is_tool(name):
     from shutil import which
     return which(name) is not None
 
-def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baselineskip=BASELINESKIP, fontfamily=FONTFAMILY, scour=True):
-    '''Wrapper for save_svg to add post-processing with inkscape, latex, scour
-    and display PNG-file generated from the SVG-file.
+def save_svg_tex(file='unnamed', macro_file_path=None, fontsize=FONTSIZE, baselineskip=BASELINESKIP, fontfamily=FONTFAMILY, svg=True, scour=True, png=None, png_dpi=300, transparent=False):
+    '''Post-process a matplotlib SVG into a LaTeX-typeset figure.
+
+    Pipeline:
+      1. ``save_svg(file)`` writes ``<file>_tex.svg`` (raw LaTeX in text labels).
+      2. Inkscape splits that into a graphics-only ``<file>.pdf`` and a
+         ``<file>.pdf_tex`` wrapper that places each label via LaTeX.
+      3. xelatex compiles the wrapper and produces a typeset ``<file>.pdf``.
+      4. (Default, ``svg=True``) Inkscape converts that PDF back to SVG and
+         scour optimizes it, producing a typeset ``<file>.svg``.
+      5. (Optional, ``png=True``) Inkscape rasterizes to PNG.
+
+    By default both the typeset PDF and the typeset SVG are kept. Pass
+    ``svg=False`` to skip the slower PDF -> SVG round trip when only the PDF
+    is needed (e.g. for a LaTeX document).
+
+    `file` may include a directory prefix (e.g. ``'../figures/myfig'``); the
+    Inkscape/xelatex/scour pipeline is executed inside that directory so the
+    `\\includegraphics` reference inside the generated `.pdf_tex` resolves.
+    `macro_file_path` is resolved to an absolute path before any chdir.
+
+    `svg`:  if ``True``, also produce a typeset ``<file>.svg`` (slow on first
+            Inkscape run while it builds its font cache). Default ``True``.
+    `scour`: when ``svg=True``, control whether scour optimization is applied.
+    `png`:  if ``True`` rasterize the typeset PDF to PNG (and display it in
+            Jupyter/Spyder). Default ``False``.
+    `png_dpi`: rasterization resolution in DPI when ``png=True``. Default 300.
+    `transparent`: if ``True``, the matplotlib SVG is saved with no figure/axes
+            fill and the LaTeX wrapper requests a transparent page background,
+            so the final PDF (and round-tripped SVG/PNG) has no opaque
+            background. Default ``False``.
     '''
     import subprocess
     from IPython.display import display, Image
 
+    file_path = Path(file)
+    out_dir   = file_path.parent if str(file_path.parent) not in ('', '.') else None
+    base      = file_path.name
+
+    # Resolve macro path NOW (before any chdir)
+    if macro_file_path is not None:
+        macro_file_path = Path(macro_file_path).resolve()
+
+    if png is None:
+        png = False
+
+    cwd_before = Path.cwd()
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        os.chdir(out_dir)
+    try:
+        _save_svg_tex_impl(base, macro_file_path, fontsize, baselineskip, fontfamily, svg, scour, png, png_dpi, transparent, subprocess, display, Image)
+    finally:
+        # Always clean intermediate tmp.* artifacts, even on error/interrupt
+        for p in Path(".").glob("tmp.*"):
+            try: p.unlink()
+            except OSError: pass
+        if out_dir is not None:
+            os.chdir(cwd_before)
+
+def _save_svg_tex_impl(file, macro_file_path, fontsize, baselineskip, fontfamily, svg, scour, png, png_dpi, transparent, subprocess, display, Image):
     # Generate, customize and save the figure's SVG code.
-    save_svg(file)
+    save_svg(file, transparent=transparent)
 
     # Export svg to pdf and pdf_tex files
-    if is_tool('inkscape'):
-        run = subprocess.run(['inkscape', file+'_tex.svg', '--export-type=pdf',
-                              '--export-filename='+file+'.pdf', '--export-latex',
-                              '--export-area-page'], 
-                             capture_output=True, text=True)
-        if run.returncode > 0:
-            sys.exit(run.stdout)
-    else:
-        sys.exit('Inkscape executable not found.')
+    if not is_tool('inkscape'):
+        raise RuntimeError('Inkscape executable not found.')
+    print(f"> Inkscape: {file}_tex.svg -> {file}.pdf + .pdf_tex", flush=True)
+    inkscape_cmd = ['inkscape', file+'_tex.svg', '--export-type=pdf',
+                    '--export-filename='+file+'.pdf', '--export-latex',
+                    '--export-area-page']
+    if transparent:
+        # Force a transparent page background in the exported PDF; without this
+        # Inkscape bakes the SVG pagecolor in as opaque white.
+        inkscape_cmd.append('--export-background-opacity=0')
+    run = subprocess.run(inkscape_cmd, capture_output=True, text=True)
+    if run.returncode > 0:
+        raise RuntimeError('Inkscape (svg -> pdf) failed:\n' + run.stdout + run.stderr)
 
     # Write temporary Latex file to file system
     if macro_file_path is None:
         macros = r"""% no tex macros"""
     else:
-        macros = r"""\input{""" + str(macro_file_path) + r"""}"""
+        # Use forward slashes — TeX accepts them on Windows and avoids
+        # backslash sequences being parsed as control words (\U, \R, etc.).
+        macros = r"""\input{""" + Path(macro_file_path).as_posix() + r"""}"""
  
     with open("tmp.tex","w") as f:
         f.writelines(r"""\documentclass{standalone}
@@ -1030,54 +1122,111 @@ r"""
 \input{""" + file + r""".pdf_tex}
 \end{document}""")
 
-    # Compile generated file with xelatex
-    if is_tool('xelatex'):
-        run = subprocess.run(['xelatex', 'tmp.tex', '--interaction=batchmode'], 
-                             capture_output=True, text=True)
-        if run.returncode > 0:
-            sys.exit(run.stdout)
-    else:
-        sys.exit('xelatex executable not found.')
-        
-    # Convert generated pdf back to svg-file
-    run = subprocess.run(['inkscape', 'tmp.pdf', '--pdf-poppler',
-                          '--export-type=svg', '--export-filename=tmp.svg'],
+    # Compile generated file with xelatex. Output is captured (kept off the
+    # console) — on failure we extract just the error lines from tmp.log.
+    if not is_tool('xelatex'):
+        raise RuntimeError('xelatex executable not found.')
+    print("> xelatex: tmp.tex -> tmp.pdf", flush=True)
+    run = subprocess.run(['xelatex', 'tmp.tex', '--interaction=nonstopmode'],
                          capture_output=True, text=True)
     if run.returncode > 0:
-        sys.exit(run.stdout)
-        
-    # Optimize the svg-file
-    if scour:
-        if is_tool('scour'):
-            run = subprocess.run(['scour', 'tmp.svg', file+'.svg', '-q', 
+        # the actual errors are in tmp.log (xelatex's transcript)
+        log_excerpt = ''
+        log_path = Path('tmp.log')
+        if log_path.is_file():
+            lines = log_path.read_text(errors='replace').splitlines()
+            errs = [i for i, ln in enumerate(lines)
+                    if ln.startswith('!') or 'Error' in ln or 'Undefined' in ln]
+            if errs:
+                window = set()
+                for i in errs[:5]:
+                    window.update(range(max(0, i - 1), min(len(lines), i + 4)))
+                log_excerpt = '\n'.join(lines[i] for i in sorted(window))
+            else:
+                log_excerpt = '\n'.join(lines[-40:])
+        raise RuntimeError(
+            'xelatex failed (see tmp.log for full transcript):\n' + log_excerpt
+        )
+
+    if svg:
+        # Convert typeset pdf back to svg. (Older versions of this script
+        # passed --pdf-poppler, but the Poppler backend in Inkscape 1.3.x
+        # hangs silently on Windows; default importer works fine.)
+        print("> Inkscape: tmp.pdf -> tmp.svg", flush=True)
+        run = subprocess.run(['inkscape', 'tmp.pdf',
+                              '--export-type=svg', '--export-filename=tmp.svg'],
+                             capture_output=True, text=True)
+        if run.returncode > 0:
+            raise RuntimeError('Inkscape (pdf -> svg) failed:\n' + run.stdout + run.stderr)
+
+        # Optimize the svg-file
+        if scour:
+            if not is_tool('scour'):
+                raise RuntimeError('Scour executable not found.')
+            print(f"> scour: tmp.svg -> {file}.svg", flush=True)
+            run = subprocess.run(['scour', 'tmp.svg', file+'.svg', '-q',
                                   '--enable-viewboxing', '--enable-id-stripping',
                                   '--enable-comment-stripping', '--shorten-ids',
                                   '--indent=none'],
                                  capture_output=True, text=True)
             if run.returncode > 0:
-                sys.exit(run.stdout)
+                raise RuntimeError('Scour failed:\n' + run.stdout + run.stderr)
         else:
-            sys.exit('Scour executable not found.')
-    else:
-        Path('tmp.svg').rename(file+'.svg')
+            Path('tmp.svg').rename(file+'.svg')
 
-    # Generate png-file for display purposes
-    run = subprocess.run(['inkscape', file+'.svg', '--export-type=png', 
-                          '--export-filename='+file+'.png'],
-                         capture_output=True, text=True)
-    if run.returncode > 0:
-        sys.exit(run.stdout)
+    # Promote the typeset PDF to <file>.pdf (overwriting the graphics-only
+    # intermediate Inkscape produced earlier). Drop the .pdf_tex wrapper since
+    # the typeset PDF already has the labels baked in.
+    Path(file+'.pdf_tex').unlink(missing_ok=True)
+    try:
+        os.replace('tmp.pdf', file+'.pdf')
+    except PermissionError as e:
+        # Windows: the target file is locked by an open PDF viewer. Move the
+        # typeset PDF to a sibling name so it survives the tmp.* cleanup in
+        # save_svg_tex's finally block.
+        rescued = file + '_NEW.pdf'
+        try:
+            os.replace('tmp.pdf', rescued)
+        except OSError:
+            rescued = None
+        raise RuntimeError(
+            f"Cannot overwrite '{file}.pdf' — it appears to be open in another "
+            f"program (PDF viewer, Inkscape, etc.). Close it and re-run." +
+            (f" The typeset PDF was saved as '{rescued}' in the meantime."
+             if rescued else "") +
+            f"\nOriginal error: {e}"
+        ) from None
+    # Rasterize the typeset PDF to PNG at the requested DPI. Prefer pdftoppm
+    # (poppler) — usually 5-10x faster than Inkscape — but it always renders
+    # an opaque page, so fall back to Inkscape when transparency is requested.
+    if png:
+        use_pdftoppm = is_tool('pdftoppm') and not transparent
+        if use_pdftoppm:
+            print(f"> pdftoppm: {file}.pdf -> {file}.png @ {png_dpi} dpi", flush=True)
+            run = subprocess.run(['pdftoppm', '-r', str(png_dpi), '-png',
+                                  '-singlefile', file+'.pdf', file],
+                                 capture_output=True, text=True)
+            if run.returncode > 0 or not Path(file+'.png').is_file():
+                raise RuntimeError('pdftoppm (pdf -> png) failed:\n' + run.stdout + run.stderr)
+        else:
+            note = " (transparent)" if transparent else ""
+            print(f"> Inkscape: {file}.pdf -> {file}.png @ {png_dpi} dpi{note}", flush=True)
+            cmd = ['inkscape', file+'.pdf', '--export-type=png',
+                   '--export-filename='+file+'.png',
+                   '--export-dpi='+str(png_dpi)]
+            if transparent:
+                cmd.append('--export-background-opacity=0')
+            run = subprocess.run(cmd, capture_output=True, text=True)
+            if run.returncode > 0 or not Path(file+'.png').is_file():
+                raise RuntimeError('Inkscape (pdf -> png) failed:\n' + run.stdout + run.stderr)
+        try:
+            display(Image(filename=file+'.png'))
+        except Exception:
+            pass
 
-    # Display the png-file generated from the svg-file. Remove it afterwards 
-    display(Image(filename=file+'.png'))
-    Path(file+'.png').unlink()
-
-    # Remove temporary files
-    Path(file+'.pdf').unlink()
-    Path(file+'.pdf_tex').unlink()
-#   Path(file+'.png').unlink()
-    for p in Path(".").glob("tmp.*"):
-        p.unlink()
+    print(f"> Wrote {file}.pdf"
+          + (f" + {file}.svg" if svg else "")
+          + (f" + {file}.png" if png else ""), flush=True)
 
 def save_svg2fbf(file='unnamed.fbf.svg', path='.', width=100, height=100, atype='once', fps=30):
     ''' Concatenate SVG-frames into an animated SVG. Uses svg2fb.
@@ -1094,13 +1243,12 @@ def save_svg2fbf(file='unnamed.fbf.svg', path='.', width=100, height=100, atype=
     from lxml import etree
     
     # Concatenate all SVG-file in directory
-    if is_tool('svg2fbf'):
-        run = subprocess.run(['svg2fbf', '-i'+path, '-f', 'tmp.fbf.svg', '-a', atype, '-s', str(fps), '--no-browser'],
-                             capture_output=True, text=True)
-        if run.returncode > 0:
-            sys.exit(run.stdout)
-    else:
-        sys.exit('svg2fbf executable not found.')
+    if not is_tool('svg2fbf'):
+        raise RuntimeError('svg2fbf executable not found.')
+    run = subprocess.run(['svg2fbf', '-i'+path, '-f', 'tmp.fbf.svg', '-a', atype, '-s', str(fps), '--no-browser'],
+                         capture_output=True, text=True)
+    if run.returncode > 0:
+        raise RuntimeError('svg2fbf failed:\n' + run.stdout + run.stderr)
     
     tree = etree.parse('tmp.fbf.svg')
     root = tree.getroot()
@@ -1121,20 +1269,19 @@ def save_svg2fbf(file='unnamed.fbf.svg', path='.', width=100, height=100, atype=
     print('> check animation and consider deleting the folder '+path)
     
 def wipe_canvas():
-    ''' Clean entire canvas
+    ''' Clean entire canvas, including marker definitions and any objects
+    registered by extension modules via register_cleanup().
     '''
-    for e in list(points):
-        e.remove()
-    for e in list(lines):
-        e.remove()
-    for v in list(vectors):
-        v.remove()
-    for e in list(arcs):
-        e.remove()
-    for e in list(arcmeasures):
-        e.remove()
-    for e in list(polygons):
-       e.remove()
-    for e in list(meshes):
-        e.remove()
-    
+    for e in list(points):      e.remove()
+    for e in list(lines):       e.remove()
+    for v in list(vectors):     v.remove()
+    for e in list(arcs):        e.remove()
+    for e in list(arcmeasures): e.remove()
+    for e in list(polygons):    e.remove()
+    for e in list(meshes):      e.remove()
+    # Invoke extension cleanup (e.g. KiteV3 instances registered from data/kiteV3.py)
+    for fn in _cleanup_hooks:
+        fn()
+    # Reset marker registry so unused markers from a previous frame are not embedded
+    markers.clear()
+
