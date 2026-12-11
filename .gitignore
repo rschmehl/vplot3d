@@ -131,3 +131,6 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Output of examples that save into figures/ next to the script
+examples/figures/
